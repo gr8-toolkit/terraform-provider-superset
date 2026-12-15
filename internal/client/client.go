@@ -6,9 +6,12 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -29,6 +32,68 @@ func ClearGlobalDatabaseCache() {
 	globalDatabasesCache = nil
 	globalDatabasesCacheTime = time.Time{}
 	fmt.Printf("DEBUG ClearGlobalDatabaseCache: Global database cache cleared\n")
+}
+
+// ErrNotFound is wrapped by the errors of lookups that find no object.
+var ErrNotFound = errors.New("not found")
+
+// maxRetries is how many more times a request is sent after Superset answers 429 Too Many Requests
+// (RATELIMIT_APPLICATION in superset_config.py).
+const maxRetries = 5
+
+// retryBaseDelay is the wait before the first retry. It doubles on every retry, up to maxRetryDelay.
+var (
+	retryBaseDelay = 500 * time.Millisecond
+	maxRetryDelay  = 8 * time.Second
+)
+
+// retryDelay returns the wait before retry number attempt (0-based): the Retry-After header in seconds,
+// at most maxRetryDelay, if the response has one, otherwise a doubling delay with up to 50% random jitter,
+// so that parallel requests do not retry at the same moment.
+func retryDelay(resp *http.Response, attempt int) time.Duration {
+	if resp != nil {
+		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs >= 0 {
+			if secs > int(maxRetryDelay/time.Second) {
+				return maxRetryDelay
+			}
+			return time.Duration(secs) * time.Second
+		}
+	}
+	d := retryBaseDelay << attempt
+	if d <= 0 || d > maxRetryDelay {
+		d = maxRetryDelay
+	}
+	return d + time.Duration(rand.Int63n(int64(d)/2+1))
+}
+
+// send sends req and sends it again, up to maxRetries times, while Superset answers 429 Too Many Requests.
+// A rejected request was not processed, so sending it again is safe. The last response is returned.
+func send(req *http.Request) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusTooManyRequests || attempt == maxRetries || !rewindBody(req) {
+			return resp, err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		time.Sleep(retryDelay(resp, attempt))
+	}
+}
+
+// rewindBody gives req a fresh copy of its body, so that it can be sent again. It reports whether it could.
+func rewindBody(req *http.Request) bool {
+	if req.Body == nil || req.Body == http.NoBody {
+		return true
+	}
+	if req.GetBody == nil {
+		return false
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return false
+	}
+	req.Body = body
+	return true
 }
 
 // Client holds the connection details and auth token for the Superset API.
@@ -74,7 +139,7 @@ func (c *Client) authenticate() error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return err
 	}
@@ -122,7 +187,7 @@ func (c *Client) DoRequest(method, endpoint string, payload interface{}) (*http.
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.Token))
-	return (&http.Client{}).Do(req)
+	return send(req)
 }
 
 // DoRequestWithHeadersAndCookies sends a JSON request with custom headers and cookies.
@@ -149,7 +214,7 @@ func (c *Client) DoRequestWithHeadersAndCookies(method, endpoint string, payload
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
 	}
-	return (&http.Client{}).Do(req)
+	return send(req)
 }
 
 // GetCSRFToken fetches a fresh CSRF token and the associated cookies.

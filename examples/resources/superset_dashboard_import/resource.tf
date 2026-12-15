@@ -21,6 +21,10 @@ resource "superset_dashboard_import" "example" {
   # Role IDs to assign to the dashboard. Applied after every create/update.
   roles = [superset_role.analytics.id, superset_role.viewers.id]
 
+  # Superset user IDs to add to the owners of every imported dashboard.
+  # Include the user the provider logs in as: Superset adds it on every import.
+  owners = [superset_user.analyst.id, var.provider_user_id]
+
   # Exclude files from hashing to avoid spurious diffs
   skip_files = [".*terragrunt.*", "\\.terraform\\.lock\\.hcl"]
 }

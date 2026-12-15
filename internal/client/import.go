@@ -68,7 +68,7 @@ func (c *Client) importViaEndpoint(endpoint string, zipData []byte, overwrite bo
 		req.AddCookie(cookie)
 	}
 
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func (c *Client) importViaEndpoint(endpoint string, zipData []byte, overwrite bo
 	return nil
 }
 
-// GetDashboardIDByUUID finds a dashboard numeric ID by its UUID.
+// GetDashboardIDByUUID finds a dashboard numeric ID by its UUID. The error wraps ErrNotFound if there is none.
 func (c *Client) GetDashboardIDByUUID(uuid string) (int64, error) {
 	resp, err := c.DoRequest("GET",
 		fmt.Sprintf("/api/v1/dashboard/?q=(filters:!((col:uuid,opr:eq,value:'%s')))", uuid), nil)
@@ -104,7 +104,7 @@ func (c *Client) GetDashboardIDByUUID(uuid string) (int64, error) {
 		return 0, err
 	}
 	if len(result.Result) == 0 {
-		return 0, fmt.Errorf("dashboard with uuid %q not found", uuid)
+		return 0, fmt.Errorf("dashboard with uuid %q %w", uuid, ErrNotFound)
 	}
 	return int64(result.Result[0].ID), nil
 }

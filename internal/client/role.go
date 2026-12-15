@@ -293,7 +293,7 @@ func (c *Client) UpdateRolePermissions(roleID int64, permissionIDs []int64) erro
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return err
 	}
