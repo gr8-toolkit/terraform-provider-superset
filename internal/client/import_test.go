@@ -95,8 +95,8 @@ func TestGetDashboardIDByUUID_NotFound(t *testing.T) {
 		httpmock.NewStringResponder(200, `{"result": []}`))
 
 	_, err := c.GetDashboardIDByUUID("missing")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not found")
+	assert.ErrorIs(t, err, ErrNotFound)
+	assert.EqualError(t, err, `dashboard with uuid "missing" not found`)
 }
 
 func TestDashboardExistsByID_True(t *testing.T) {

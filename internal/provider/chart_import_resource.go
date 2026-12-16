@@ -7,6 +7,7 @@ import (
 
 	"terraform-provider-superset/internal/client"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -41,6 +42,15 @@ type chartImportResourceModel struct {
 	DatabaseOverrides types.Map    `tfsdk:"database_overrides"`
 	FileHashes        types.Map    `tfsdk:"file_hashes"`
 	SkipFiles         types.List   `tfsdk:"skip_files"`
+	Owners            types.Set    `tfsdk:"owners"`
+}
+
+// importInputsEqual reports whether everything that feeds the import is unchanged,
+// so an update that only changes owners can skip the re-import.
+func (m chartImportResourceModel) importInputsEqual(o chartImportResourceModel) bool {
+	return m.SourceDir.Equal(o.SourceDir) && m.FileHashes.Equal(o.FileHashes) &&
+		m.ForceOverwrite.Equal(o.ForceOverwrite) && m.DatabaseSecrets.Equal(o.DatabaseSecrets) &&
+		m.DatabaseOverrides.Equal(o.DatabaseOverrides) && m.SkipFiles.Equal(o.SkipFiles)
 }
 
 // Prefixes included in the chart import ZIP.
@@ -100,6 +110,7 @@ func (r *chartImportResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional:    true,
 				ElementType: types.StringType,
 			},
+			"owners": ownersSchemaAttribute("chart"),
 		},
 	}
 }
@@ -172,6 +183,11 @@ func (r *chartImportResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, types.SetNull(types.Int64Type))...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -198,8 +214,15 @@ func (r *chartImportResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	plan.ID = state.ID
 
-	if err := r.doImport(ctx, &plan); err != nil {
+	if plan.importInputsEqual(state) {
+		tflog.Info(ctx, "Only owners changed, skipping chart re-import")
+	} else if err := r.doImport(ctx, &plan); err != nil {
 		resp.Diagnostics.AddError("Failed to re-import charts", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, state.Owners)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -217,13 +240,13 @@ func (r *chartImportResource) Delete(ctx context.Context, req resource.DeleteReq
 
 	// Find the dashboard ID from this source_dir to know which dashboard we're unlinking from
 	var ownerDashboardID int64
-	dashUUIDs, _ := readUUIDsFromDir(sourceDir, "dashboards/")
+	dashUUIDs, _ := readUUIDsFromDir(sourceDir, "dashboards/", nil)
 	if len(dashUUIDs) > 0 {
 		ownerDashboardID, _ = r.client.GetDashboardIDByUUID(dashUUIDs[0])
 	}
 
 	// Read chart UUIDs from the source directory
-	uuids, err := readUUIDsFromDir(sourceDir, "charts/")
+	uuids, err := readUUIDsFromDir(sourceDir, "charts/", nil)
 	if err != nil {
 		tflog.Warn(ctx, fmt.Sprintf("Failed to read chart UUIDs for deletion: %s", err))
 		return
@@ -285,6 +308,12 @@ func (r *chartImportResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("source_dir"), sourceDir)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("force_overwrite"), true)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("file_hashes"), toStringMap(hashes))...)
+}
+
+func (r *chartImportResource) applyOwners(ctx context.Context, plan *chartImportResourceModel, previous types.Set) diag.Diagnostics {
+	skipPatterns := compileSkipPatterns(parseSkipFiles(ctx, plan.SkipFiles))
+	return setOwnersFromDir(ctx, r.client, client.OwnerResourceChart, plan.SourceDir.ValueString(), "charts/",
+		skipPatterns, plan.Owners, previous)
 }
 
 func (r *chartImportResource) doImport(ctx context.Context, plan *chartImportResourceModel) error {

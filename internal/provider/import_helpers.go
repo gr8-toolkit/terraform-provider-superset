@@ -207,9 +207,9 @@ func buildMetadataFromDir(sourceDir string, metadataType string) ([]byte, error)
 	return out, nil
 }
 
-// readUUIDsFromDir reads all YAML files under sourceDir matching the given prefix
-// and extracts the "uuid" field from each. Used for deletion on destroy.
-func readUUIDsFromDir(sourceDir string, prefix string) ([]string, error) {
+// readUUIDsFromDir returns the uuid of every YAML file under sourceDir matching the given prefix,
+// without duplicates, skipping the files that skipPatterns exclude from the import.
+func readUUIDsFromDir(sourceDir string, prefix string, skipPatterns []*regexp.Regexp) ([]string, error) {
 	var uuids []string
 	targetDir := filepath.Join(sourceDir, filepath.FromSlash(strings.TrimSuffix(prefix, "/")))
 
@@ -217,11 +217,16 @@ func readUUIDsFromDir(sourceDir string, prefix string) ([]string, error) {
 		return nil, nil
 	}
 
+	seen := map[string]bool{}
 	err := filepath.WalkDir(targetDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() || !strings.HasSuffix(p, ".yaml") {
+			return nil
+		}
+		rel, _ := filepath.Rel(sourceDir, p)
+		if shouldSkipFile(d.Name(), filepath.ToSlash(rel), skipPatterns) {
 			return nil
 		}
 		data, err := os.ReadFile(p)
@@ -231,7 +236,8 @@ func readUUIDsFromDir(sourceDir string, prefix string) ([]string, error) {
 		var doc struct {
 			UUID string `yaml:"uuid"`
 		}
-		if err := yaml.Unmarshal(data, &doc); err == nil && doc.UUID != "" {
+		if err := yaml.Unmarshal(data, &doc); err == nil && doc.UUID != "" && !seen[doc.UUID] {
+			seen[doc.UUID] = true
 			uuids = append(uuids, doc.UUID)
 		}
 		return nil

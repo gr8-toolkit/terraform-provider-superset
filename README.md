@@ -53,14 +53,14 @@ Provider configuration can also come from environment variables:
 | Resource | Description |
 |----------|-------------|
 | `superset_chart` | Manage charts (native CRUD) |
-| `superset_chart_import` | Import charts from an export ZIP directory |
+| `superset_chart_import` | Import charts from an export ZIP directory and manage their owners |
 | `superset_css_template` | Manage CSS templates |
 | `superset_dashboard` | Manage dashboards (native CRUD) |
 | `superset_dashboard_embedding` | Configure dashboard embedding settings |
-| `superset_dashboard_import` | Import dashboards from an export ZIP directory |
+| `superset_dashboard_import` | Import dashboards from an export ZIP directory and manage their owners |
 | `superset_database` | Manage database connections |
 | `superset_dataset` | Manage datasets |
-| `superset_dataset_import` | Import datasets from an export ZIP directory |
+| `superset_dataset_import` | Import datasets from an export ZIP directory and manage their owners |
 | `superset_meta_database` | Manage meta (cross-database query) connections |
 | `superset_role` | Manage roles |
 | `superset_role_permissions` | Manage permission assignments for a role |

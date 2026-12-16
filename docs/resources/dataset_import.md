@@ -27,6 +27,10 @@ resource "superset_dataset_import" "example" {
     })
   }
 
+  # Superset user IDs to add to the owners of every imported dataset.
+  # Include the user the provider logs in as: Superset adds it on every import.
+  owners = [superset_user.analyst.id, var.provider_user_id]
+
   # Exclude files from hashing to avoid spurious diffs
   skip_files = [".*terragrunt.*", "\\.terraform\\.lock\\.hcl"]
 }
@@ -44,6 +48,7 @@ resource "superset_dataset_import" "example" {
 - `database_overrides` (Map of String) Map of database UUID to a JSON-encoded object of YAML field overrides.
 - `database_secrets` (Map of String, Sensitive) Map of database UUID to database password/secret.
 - `force_overwrite` (Boolean) Whether to overwrite existing datasets on import. Defaults to true.
+- `owners` (Set of Number) Superset user IDs to add to the owners of every dataset in source_dir, after every import and whenever the set changes. Owners added outside Terraform are kept. An ID removed from the set is removed from the owners at the next apply. Include the user the provider logs in as: Superset adds the importing user to the owners on every import. A dataset that is not in Superset, for example one deleted there, is skipped with a warning. Give the same owners to every resource that imports the same dataset: an ID removed from one set is removed even if another set still has it. Omit to leave owners unchanged.
 - `skip_files` (List of String) List of regex patterns to exclude files from hashing and import. Matched against both the file name and relative path.
 
 ### Read-Only

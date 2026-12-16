@@ -7,6 +7,7 @@ import (
 
 	"terraform-provider-superset/internal/client"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -41,6 +42,15 @@ type datasetImportResourceModel struct {
 	DatabaseOverrides types.Map    `tfsdk:"database_overrides"`
 	FileHashes        types.Map    `tfsdk:"file_hashes"`
 	SkipFiles         types.List   `tfsdk:"skip_files"`
+	Owners            types.Set    `tfsdk:"owners"`
+}
+
+// importInputsEqual reports whether everything that feeds the import is unchanged,
+// so an update that only changes owners can skip the re-import.
+func (m datasetImportResourceModel) importInputsEqual(o datasetImportResourceModel) bool {
+	return m.SourceDir.Equal(o.SourceDir) && m.FileHashes.Equal(o.FileHashes) &&
+		m.ForceOverwrite.Equal(o.ForceOverwrite) && m.DatabaseSecrets.Equal(o.DatabaseSecrets) &&
+		m.DatabaseOverrides.Equal(o.DatabaseOverrides) && m.SkipFiles.Equal(o.SkipFiles)
 }
 
 // Prefixes included in the dataset import ZIP.
@@ -100,6 +110,7 @@ func (r *datasetImportResource) Schema(_ context.Context, _ resource.SchemaReque
 				Optional:    true,
 				ElementType: types.StringType,
 			},
+			"owners": ownersSchemaAttribute("dataset"),
 		},
 	}
 }
@@ -172,6 +183,11 @@ func (r *datasetImportResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, types.SetNull(types.Int64Type))...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -198,8 +214,15 @@ func (r *datasetImportResource) Update(ctx context.Context, req resource.UpdateR
 	}
 	plan.ID = state.ID
 
-	if err := r.doImport(ctx, &plan); err != nil {
+	if plan.importInputsEqual(state) {
+		tflog.Info(ctx, "Only owners changed, skipping dataset re-import")
+	} else if err := r.doImport(ctx, &plan); err != nil {
 		resp.Diagnostics.AddError("Failed to re-import datasets", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, state.Owners)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -216,7 +239,7 @@ func (r *datasetImportResource) Delete(ctx context.Context, req resource.DeleteR
 	sourceDir := state.SourceDir.ValueString()
 
 	// Read dataset UUIDs from the source directory and delete them from Superset
-	uuids, err := readUUIDsFromDir(sourceDir, "datasets/")
+	uuids, err := readUUIDsFromDir(sourceDir, "datasets/", nil)
 	if err != nil {
 		tflog.Warn(ctx, fmt.Sprintf("Failed to read dataset UUIDs for deletion: %s", err))
 		return
@@ -260,6 +283,12 @@ func (r *datasetImportResource) ImportState(ctx context.Context, req resource.Im
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("source_dir"), sourceDir)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("force_overwrite"), true)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("file_hashes"), toStringMap(hashes))...)
+}
+
+func (r *datasetImportResource) applyOwners(ctx context.Context, plan *datasetImportResourceModel, previous types.Set) diag.Diagnostics {
+	skipPatterns := compileSkipPatterns(parseSkipFiles(ctx, plan.SkipFiles))
+	return setOwnersFromDir(ctx, r.client, client.OwnerResourceDataset, plan.SourceDir.ValueString(), "datasets/",
+		skipPatterns, plan.Owners, previous)
 }
 
 func (r *datasetImportResource) doImport(ctx context.Context, plan *datasetImportResourceModel) error {

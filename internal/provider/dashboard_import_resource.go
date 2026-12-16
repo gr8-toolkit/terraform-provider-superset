@@ -17,6 +17,7 @@ import (
 	"terraform-provider-superset/internal/client"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -55,6 +56,16 @@ type dashboardImportResourceModel struct {
 	Roles             types.List   `tfsdk:"roles"`
 	SkipFiles         types.List   `tfsdk:"skip_files"`
 	CSSOverride       types.String `tfsdk:"css_override"`
+	Owners            types.Set    `tfsdk:"owners"`
+}
+
+// importInputsEqual reports whether everything that feeds the import is unchanged,
+// so an update that only changes owners can skip the re-import.
+func (m dashboardImportResourceModel) importInputsEqual(o dashboardImportResourceModel) bool {
+	return m.SourceDir.Equal(o.SourceDir) && m.FileHashes.Equal(o.FileHashes) &&
+		m.ForceOverwrite.Equal(o.ForceOverwrite) && m.DatabaseSecrets.Equal(o.DatabaseSecrets) &&
+		m.DatabaseOverrides.Equal(o.DatabaseOverrides) && m.SkipFiles.Equal(o.SkipFiles) &&
+		m.Roles.Equal(o.Roles) && m.CSSOverride.Equal(o.CSSOverride)
 }
 
 func (r *dashboardImportResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -129,6 +140,7 @@ func (r *dashboardImportResource) Schema(_ context.Context, _ resource.SchemaReq
 					"When set, replaces the css field in the dashboard export file.",
 				Optional: true,
 			},
+			"owners": ownersSchemaAttribute("dashboard"),
 		},
 	}
 }
@@ -217,6 +229,11 @@ func (r *dashboardImportResource) Create(ctx context.Context, req resource.Creat
 		return
 	}
 
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, types.SetNull(types.Int64Type))...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -258,8 +275,15 @@ func (r *dashboardImportResource) Update(ctx context.Context, req resource.Updat
 	plan.ID = state.ID
 	plan.DashboardID = state.DashboardID
 
-	if err := r.importDashboard(ctx, &plan); err != nil {
+	if plan.importInputsEqual(state) {
+		tflog.Info(ctx, "Only owners changed, skipping dashboard re-import")
+	} else if err := r.importDashboard(ctx, &plan); err != nil {
 		resp.Diagnostics.AddError("Failed to re-import dashboard", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(r.applyOwners(ctx, &plan, state.Owners)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -285,6 +309,12 @@ type dashboardExportMeta struct {
 	UUID  string `yaml:"uuid"`
 	Slug  string `yaml:"slug"`
 	Title string `yaml:"dashboard_title"`
+}
+
+func (r *dashboardImportResource) applyOwners(ctx context.Context, plan *dashboardImportResourceModel, previous types.Set) diag.Diagnostics {
+	skipPatterns := compileSkipPatterns(parseSkipFiles(ctx, plan.SkipFiles))
+	return setOwnersFromDir(ctx, r.client, client.OwnerResourceDashboard, plan.SourceDir.ValueString(), "dashboards/",
+		skipPatterns, plan.Owners, previous)
 }
 
 func (r *dashboardImportResource) importDashboard(ctx context.Context, plan *dashboardImportResourceModel) error {
